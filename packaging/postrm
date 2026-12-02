@@ -1,0 +1,4 @@
+#!/bin/sh
+# Legacy13HUD - unload the tweak from SpringBoard.
+killall -9 SpringBoard 2>/dev/null || true
+exit 0

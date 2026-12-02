@@ -1,0 +1,9 @@
+#!/bin/sh
+# Legacy13HUD - refresh SpringBoard so MobileSubstrate loads the tweak.
+# The package id stays com.blxckfvde.13hud.ios6 for upgrades, so remove the
+# dylib names used by the old 13HUD build if they are still present.
+rm -f /Library/MobileSubstrate/DynamicLibraries/13HUD.dylib
+rm -f /Library/MobileSubstrate/DynamicLibraries/13HUD.plist
+chmod 755 /Library/MobileSubstrate/DynamicLibraries/Legacy13HUD.dylib 2>/dev/null || true
+killall -9 SpringBoard 2>/dev/null || true
+exit 0
