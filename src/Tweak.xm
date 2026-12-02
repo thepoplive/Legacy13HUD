@@ -8,18 +8,18 @@
 //      -> creates an SBVolumeHUDView and calls -setProgress:
 //      -> SBHUDController -presentHUDView: / -presentHUDView:autoDismissWithDelay:
 //
-//  The hooks below were modelled on the iOS 6.1 hooks that LegacyUI uses on a
-//  real iPhone 3GS (SBHUDController presentation + SBVolumeHUDView
-//  -setProgress:).  We keep the legacy view around and let it update itself,
-//  but never let SBHUDController present it.  Our own overlay window is used
-//  instead, so SpringBoard's HUD window, hit testing and ringer HUD are left
-//  alone.
+//  The ringer switch uses the same SBHUDController path with an
+//  SBRingerHUDView, so both HUDs are intercepted here and rendered by
+//  MRYVolumeHUDController. The stock views are never presented.
 //
 
+#import "L13Settings.h"
 #import "MRYVolumeHUD.h"
 #import <substrate.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <signal.h>
+#import <unistd.h>
 
 #pragma mark - Private iOS 6 interfaces
 
@@ -29,6 +29,10 @@
 
 @interface SBVolumeHUDView : SBHUDView
 @property (nonatomic, assign) int mode;
+@end
+
+@interface SBRingerHUDView : SBHUDView
+@property (nonatomic, getter=isSilent) BOOL silent;
 @end
 
 @interface SBHUDController : NSObject
@@ -43,6 +47,7 @@
 - (float)getMediaVolume;
 - (void)setMediaVolume:(float)volume;
 - (id)lastDisplayedCategory;
+- (void)toggleMute;
 @end
 
 @interface AVSystemController : NSObject
@@ -51,9 +56,70 @@
 - (BOOL)getVolume:(float *)volume forCategory:(id)category;
 @end
 
-#pragma mark - Volume bridge
+@interface SBAwayController : NSObject
++ (id)sharedAwayControllerIfExists;
+- (BOOL)isLocked;
+@end
 
-static BOOL gMRYEnabled = YES;
+@interface SBRingerHUDController : NSObject
++ (void)activate:(int)silent;
+@end
+
+@interface SBMediaController : NSObject
++ (id)sharedInstance;
+- (BOOL)isRingerMuted;
+@end
+
+#pragma mark - Settings
+
+static L13Settings *MRYSettings(void)
+{
+    L13Settings *settings = [L13Settings sharedInstance];
+    [settings reload];
+    return settings;
+}
+
+static BOOL MRYIsLocked(void)
+{
+    Class awayClass = objc_getClass("SBAwayController");
+    if (awayClass && [awayClass respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
+        id away = [awayClass sharedAwayControllerIfExists];
+        if (away && [away respondsToSelector:@selector(isLocked)])
+            return [away isLocked];
+    }
+
+    UIApplication *app = [UIApplication sharedApplication];
+    if ([app respondsToSelector:@selector(isLocked)])
+        return [(id)app isLocked];
+
+    return NO;
+}
+
+static BOOL MRYRingerMuted(void)
+{
+    Class mediaClass = objc_getClass("SBMediaController");
+    if (mediaClass && [mediaClass respondsToSelector:@selector(sharedInstance)]) {
+        id media = [mediaClass sharedInstance];
+        if (media && [media respondsToSelector:@selector(isRingerMuted)])
+            return [media isRingerMuted];
+    }
+    return NO;
+}
+
+// YES when the HUD is allowed to appear for a fresh hardware volume/ringer
+// event. When this returns NO the event is handled by simply suppressing the
+// stock HUD: the user turned the tweak off, or disabled the lock screen HUD.
+static BOOL MRYHUDAllowed(void)
+{
+    L13Settings *settings = MRYSettings();
+    if (!settings.enabled)
+        return NO;
+    if (!settings.showOnLockScreen && MRYIsLocked())
+        return NO;
+    return YES;
+}
+
+#pragma mark - Volume bridge
 
 static float MRYClampVolume(float volume)
 {
@@ -117,25 +183,34 @@ static void MRYApplyVolume(float volume, int mode)
         [control setMediaVolume:volume];
 }
 
-static void MRYInstallVolumeHandler(void)
+static void MRYToggleMute(void)
+{
+    id control = MRYVolumeControl();
+    if (control && [control respondsToSelector:@selector(toggleMute)])
+        [control toggleMute];
+}
+
+static void MRYInstallHandlers(void)
 {
     MRYVolumeHUDController *controller = [MRYVolumeHUDController sharedInstance];
-    if (controller.volumeHandler != nil)
-        return;
-    controller.volumeHandler = ^(float volume, int mode) {
-        MRYApplyVolume(volume, mode);
-    };
+
+    if (controller.volumeHandler == nil) {
+        controller.volumeHandler = ^(float volume, int mode) {
+            MRYApplyVolume(volume, mode);
+        };
+    }
+    if (controller.muteToggleHandler == nil) {
+        controller.muteToggleHandler = ^{
+            MRYToggleMute();
+        };
+    }
 }
 
 #pragma mark - Presentation
 
-static void MRYPresentHUDView(SBVolumeHUDView *view)
+static void MRYPresentVolumeHUD(SBVolumeHUDView *view)
 {
-    Class volumeClass = objc_getClass("SBVolumeHUDView");
-    if (view == nil || volumeClass == nil || ![view isKindOfClass:volumeClass])
-        return;
-
-    MRYInstallVolumeHandler();
+    MRYInstallHandlers();
 
     float volume = view.progress;
     // While VolumeControl builds the view the progress can still be zero.
@@ -147,8 +222,6 @@ static void MRYPresentHUDView(SBVolumeHUDView *view)
             volume = media;
     }
 
-    NSLog(@"[Legacy13HUD] present volume=%.3f mode=%d", volume, view.mode);
-
     MRYVolumeHUDController *controller = [MRYVolumeHUDController sharedInstance];
     if ([controller isVisible]) {
         // -setProgress: already displayed and timed this interaction. Updating
@@ -159,28 +232,98 @@ static void MRYPresentHUDView(SBVolumeHUDView *view)
     }
 }
 
+// Returns YES when this view was handled (shown or deliberately suppressed).
+static BOOL MRYHandleRingerEvent(void)
+{
+    L13Settings *settings = MRYSettings();
+    if (!settings.enabled || !settings.showSilentPill)
+        return NO;
+    if (!settings.showOnLockScreen && MRYIsLocked())
+        return YES;
+
+    MRYInstallHandlers();
+    [[MRYVolumeHUDController sharedInstance] showMute:MRYRingerMuted() inWindow:nil];
+    return YES;
+}
+
+static BOOL MRYHandleHUDView(id view)
+{
+    if (view == nil)
+        return NO;
+
+    Class ringerClass = objc_getClass("SBRingerHUDView");
+    if (ringerClass && [view isKindOfClass:ringerClass])
+        return MRYHandleRingerEvent();
+
+    Class volumeClass = objc_getClass("SBVolumeHUDView");
+    if (volumeClass && [view isKindOfClass:volumeClass]) {
+        if (!MRYHUDAllowed())
+            return YES;
+        MRYPresentVolumeHUD((SBVolumeHUDView *)view);
+        return YES;
+    }
+
+    return NO;
+}
+
+#pragma mark - Settings notifications
+
+static void MRYSettingsChanged(CFNotificationCenterRef center,
+                               void *observer,
+                               CFStringRef name,
+                               const void *object,
+                               CFDictionaryRef userInfo)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        L13Settings *settings = MRYSettings();
+        MRYVolumeHUDController *controller = [MRYVolumeHUDController sharedInstance];
+
+        if (!settings.enabled)
+            [controller hideAnimated:YES];
+        else
+            [controller applySettingsIfVisible];
+    });
+}
+
+static void MRYRespringNow(CFNotificationCenterRef center,
+                           void *observer,
+                           CFStringRef name,
+                           const void *object,
+                           CFDictionaryRef userInfo)
+{
+    // The preferences helper runs inside Preferences.app; telling SpringBoard
+    // to kill itself is the respring. SpringBoard relaunches through launchd.
+    kill(getpid(), SIGKILL);
+}
+
 #pragma mark - Hooks
 
 %hook SBHUDController
 
 - (void)presentHUDView:(id)view
 {
-    Class volumeClass = objc_getClass("SBVolumeHUDView");
-    if (gMRYEnabled && volumeClass && [view isKindOfClass:volumeClass]) {
-        MRYPresentHUDView((SBVolumeHUDView *)view);
-        // Deliberately do not call %orig: the legacy volume HUD must not show.
+    if (MRYHandleHUDView(view))
         return;
-    }
     %orig;
 }
 
 - (void)presentHUDView:(id)view autoDismissWithDelay:(double)delay
 {
-    Class volumeClass = objc_getClass("SBVolumeHUDView");
-    if (gMRYEnabled && volumeClass && [view isKindOfClass:volumeClass]) {
-        MRYPresentHUDView((SBVolumeHUDView *)view);
+    if (MRYHandleHUDView(view))
         return;
-    }
+    %orig;
+}
+
+%end
+
+%hook SBRingerHUDController
+
+// The ring/silent switch reaches this class directly on iOS 6. Intercept it
+// before it gets a chance to build the stock SBRingerHUDView.
++ (void)activate:(int)silent
+{
+    if (MRYHandleRingerEvent())
+        return;
     %orig;
 }
 
@@ -194,12 +337,13 @@ static void MRYPresentHUDView(SBVolumeHUDView *view)
 - (void)setProgress:(float)progress
 {
     %orig;
-    if (gMRYEnabled) {
-        MRYInstallVolumeHandler();
-        [[MRYVolumeHUDController sharedInstance] showVolume:progress
-                                                      mode:self.mode
-                                                  inWindow:nil];
-    }
+    if (!MRYHUDAllowed())
+        return;
+
+    MRYInstallHandlers();
+    [[MRYVolumeHUDController sharedInstance] showVolume:progress
+                                                  mode:self.mode
+                                              inWindow:nil];
 }
 
 %end
@@ -209,7 +353,24 @@ static void MRYPresentHUDView(SBVolumeHUDView *view)
     %init;
 
     @autoreleasepool {
-        MRYInstallVolumeHandler();
-        NSLog(@"[Legacy13HUD] loaded (iOS 6 volume HUD)");
+        MRYSettings();
+
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        NULL,
+                                        MRYSettingsChanged,
+                                        CFSTR(L13SettingsChangedNotification),
+                                        NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        // Respring must keep working even when the tweak itself is disabled:
+        // it is how the settings pane restarts SpringBoard.
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        NULL,
+                                        MRYRespringNow,
+                                        CFSTR(L13RespringNotification),
+                                        NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        NSLog(@"[Legacy13HUD] loaded (iOS 6 volume + ringer HUD)");
     }
 }

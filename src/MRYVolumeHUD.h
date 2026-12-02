@@ -7,6 +7,7 @@
 //
 
 #import <UIKit/UIKit.h>
+#import "L13Settings.h"
 
 @class MRYVolumeHUDView;
 @class MRYSpeakerGlyphView;
@@ -20,6 +21,9 @@
     BOOL _visible;
     BOOL _expanded;
     BOOL _dragging;
+    BOOL _onRight;
+    BOOL _muteMode;
+    BOOL _silent;
     float _volume;
     int _mode;
     float _dragStartVolume;
@@ -29,11 +33,14 @@
 // Called while the user drags/taps the HUD. Implemented in Tweak.xm so the
 // view code stays free of private SpringBoard classes.
 @property (nonatomic, copy) void (^volumeHandler)(float volume, int mode);
+@property (nonatomic, copy) void (^muteToggleHandler)(void);
 
 + (MRYVolumeHUDController *)sharedInstance;
 
 - (void)showVolume:(float)volume mode:(int)mode inWindow:(UIWindow *)window;
+- (void)showMute:(BOOL)silent inWindow:(UIWindow *)window;
 - (void)updateVolume:(float)volume;
+- (void)applySettingsIfVisible;
 - (void)hideAnimated:(BOOL)animated;
 - (BOOL)isVisible;
 - (UIView *)hudView;
@@ -45,11 +52,19 @@
     UIView *_containerView;
     UIView *_fillView;
     MRYSpeakerGlyphView *_glyphView;
+    UILabel *_percentLabel;
     float _volume;
     BOOL _collapsed;
+    BOOL _muteMode;
+    BOOL _silent;
+    int _theme;
+    BOOL _showPercentage;
 }
 
 - (void)setVolume:(float)volume animated:(BOOL)animated;
 - (void)setCollapsed:(BOOL)collapsed animated:(BOOL)animated;
+- (void)setTheme:(int)theme;
+- (void)setShowPercentage:(BOOL)show;
+- (void)setMuteMode:(BOOL)mute silent:(BOOL)silent;
 
 @end

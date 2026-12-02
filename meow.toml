@@ -18,16 +18,28 @@ default = ["Legacy13HUD-deb"]
 
 [project]
 name = "Legacy13HUD"
-kind = "tweak"
 archs = ["armv7"]
 min_ios = "6.0"
 sdk = "6.1"
-filter_bundles = ["com.apple.springboard"]
 frameworks = ["Foundation", "UIKit", "QuartzCore", "CoreGraphics"]
 cflags = ["-I${MEOW_HEADERS}", "-F${MEOW_VENDOR_LIB}", "-Wno-deprecated-declarations"]
 ldflags = ["-F${MEOW_VENDOR_LIB}", "--ld-path=${MEOW_TC}/ld"]
 logos = "MobileSubstrate"
 strip = true
+
+# SpringBoard tweak: intercepts both SBVolumeHUDView and SBRingerHUDView.
+[product.Legacy13HUD]
+kind = "tweak"
+src = ["src/Tweak.xm", "src/MRYVolumeHUD.m", "src/L13Settings.m"]
+filter_bundles = ["com.apple.springboard"]
+
+# Preferences.app helper: styles the red Respring row and posts the respring
+# Darwin notification. The visible pane itself is a plist-only PreferenceLoader
+# entry.
+[product.Legacy13HUDPrefs]
+kind = "tweak"
+src = ["src/Prefs.xm"]
+filter_bundles = ["com.apple.Preferences"]
 
 [[project.file]]
 from = "README.md"
@@ -36,6 +48,10 @@ to = "usr/share/legacy13hud/README.md"
 [[project.file]]
 from = "resources/speaker.svg"
 to = "usr/share/legacy13hud/speaker.svg"
+
+[[project.file]]
+from = "layout/Library/PreferenceLoader/Preferences/Legacy13HUD.plist"
+to = "Library/PreferenceLoader/Preferences/Legacy13HUD.plist"
 
 # The reference 13HUD targets iOS 11/12 and reuses Control Center's audio
 # module. iOS 6 has no CCUI* classes, so the HUD below is a self-contained
@@ -54,7 +70,7 @@ flags = [
 [package]
 id = "com.blxckfvde.13hud.ios6"
 name = "Legacy13HUD"
-version = "1.1.0"
+version = "1.2.1"
 description = "Legacy13HUD - iOS 13 style volume HUD for iOS 6.1, made for the iPhone 3GS."
 maintainer = "blxckfvde"
 author = "blxckfvde (original 13HUD by Muirey03)"

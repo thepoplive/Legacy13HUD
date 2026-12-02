@@ -39,7 +39,10 @@ static CGSize MRYScreenSize(void)
     return [[UIScreen mainScreen] bounds].size;
 }
 
-static CGRect MRYExpandedFrame(void)
+// The HUD sits on the left by default, or on the right when the preference is
+// set. Landscape rotates the screen coordinates, so the mirrored x is chosen
+// per orientation (this is the same mapping the original left-side build used).
+static CGRect MRYExpandedFrameForSide(BOOL onRight)
 {
     CGSize screen = MRYScreenSize();
     UIInterfaceOrientation orientation = MRYCurrentOrientation();
@@ -52,13 +55,17 @@ static CGRect MRYExpandedFrame(void)
     if (!landscape) {
         height = roundf(screen.height * kMRYHeightMultiplier);
         y = (screen.height * kMRYYMultiplier) - (height / 2.0f);
+        if (onRight)
+            x = screen.width - width - kMRYXPadding;
     } else {
         CGFloat shortSide = MIN(screen.width, screen.height);
         CGFloat longSide = MAX(screen.width, screen.height);
         height = roundf(shortSide / 3.0f);
         y = (shortSide - height) / 2.0f;
         if (orientation == UIInterfaceOrientationLandscapeRight)
-            x = longSide - width - kMRYXPadding;
+            x = onRight ? kMRYXPadding : (longSide - width - kMRYXPadding);
+        else
+            x = onRight ? (longSide - width - kMRYXPadding) : kMRYXPadding;
     }
 
     if (((int)height % 2) != 0)
@@ -67,31 +74,44 @@ static CGRect MRYExpandedFrame(void)
     return CGRectMake(x, y, width, height);
 }
 
-static CGRect MRYCollapsedFrame(void)
+static CGRect MRYCollapsedFrameForSide(BOOL onRight)
 {
-    CGRect frame = MRYExpandedFrame();
+    CGRect frame = MRYExpandedFrameForSide(onRight);
+    CGSize screen = MRYScreenSize();
     frame.size.width = kMRYCollapsedWidth;
+
+    if (!UIInterfaceOrientationIsLandscape(MRYCurrentOrientation())) {
+        frame.origin.x = onRight ? (screen.width - kMRYCollapsedWidth - kMRYXPadding)
+                                 : kMRYXPadding;
+    } else {
+        CGFloat longSide = MAX(screen.width, screen.height);
+        if (MRYCurrentOrientation() == UIInterfaceOrientationLandscapeRight)
+            frame.origin.x = onRight ? kMRYXPadding
+                                     : (longSide - kMRYCollapsedWidth - kMRYXPadding);
+        else
+            frame.origin.x = onRight ? (longSide - kMRYCollapsedWidth - kMRYXPadding)
+                                     : kMRYXPadding;
+    }
     return frame;
 }
 
-static CGRect MRYStartFrameForWidth(CGFloat width)
+static CGRect MRYStartFrameForSide(BOOL onRight, CGFloat width)
 {
-    CGRect frame = MRYExpandedFrame();
+    CGRect frame = MRYExpandedFrameForSide(onRight);
     frame.size.width = width;
     CGSize screen = MRYScreenSize();
-    if (MRYCurrentOrientation() == UIInterfaceOrientationLandscapeRight)
-        frame.origin.x = MAX(screen.width, screen.height) + width;
+    CGFloat edge = MAX(screen.width, screen.height);
+    BOOL landscapeRight = (MRYCurrentOrientation() == UIInterfaceOrientationLandscapeRight);
+
+    if (landscapeRight)
+        frame.origin.x = onRight ? -width : (edge + width);
     else
-        frame.origin.x = -width;
+        frame.origin.x = onRight ? (edge + width) : -width;
+
     return frame;
 }
 
-static CGRect MRYStartFrame(void)
-{
-    return MRYStartFrameForWidth(kMRYExpandedWidth);
-}
-
-// Screen coordinates (what MRYExpandedFrame returns) are not always the same
+// Screen coordinates (what the frame helpers return) are not always the same
 // as the overlay window's coordinates: a UIWindow that rotates has its own
 // bounds and transform. Convert through the window so the HUD stays on screen
 // in landscape as well as portrait.
@@ -137,9 +157,11 @@ static float MRYClampVolume(float volume)
 @interface MRYSpeakerGlyphView : UIView {
     UIColor *_glyphColor;
     BOOL _muted;
+    BOOL _bell;
 }
 @property (nonatomic, retain) UIColor *glyphColor;
 @property (nonatomic, assign) BOOL muted;
+@property (nonatomic, assign) BOOL bell;
 @end
 
 @implementation MRYSpeakerGlyphView
@@ -190,12 +212,68 @@ static float MRYClampVolume(float volume)
     return _muted;
 }
 
+- (void)setBell:(BOOL)bell
+{
+    if (_bell == bell)
+        return;
+    _bell = bell;
+    [self setNeedsDisplay];
+}
+
+- (BOOL)bell
+{
+    return _bell;
+}
+
+- (void)drawBell
+{
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat lineWidth = MAX(1.2f, w * 0.075f);
+
+    UIBezierPath *bell = [UIBezierPath bezierPath];
+    [bell moveToPoint:CGPointMake(w * 0.22f, h * 0.64f)];
+    [bell addCurveToPoint:CGPointMake(w * 0.50f, h * 0.16f)
+           controlPoint1:CGPointMake(w * 0.30f, h * 0.46f)
+           controlPoint2:CGPointMake(w * 0.38f, h * 0.16f)];
+    [bell addCurveToPoint:CGPointMake(w * 0.78f, h * 0.64f)
+           controlPoint1:CGPointMake(w * 0.62f, h * 0.16f)
+           controlPoint2:CGPointMake(w * 0.70f, h * 0.46f)];
+    [bell addLineToPoint:CGPointMake(w * 0.86f, h * 0.70f)];
+    [bell addLineToPoint:CGPointMake(w * 0.14f, h * 0.70f)];
+    [bell closePath];
+    [_glyphColor setFill];
+    [bell fill];
+
+    UIBezierPath *clapper = [UIBezierPath bezierPathWithArcCenter:CGPointMake(w * 0.50f, h * 0.80f)
+                                                          radius:w * 0.10f
+                                                      startAngle:0.0f
+                                                        endAngle:(M_PI * 2.0f)
+                                                       clockwise:YES];
+    [clapper fill];
+
+    if (_muted) {
+        UIBezierPath *slash = [UIBezierPath bezierPath];
+        [slash moveToPoint:CGPointMake(w * 0.16f, h * 0.16f)];
+        [slash addLineToPoint:CGPointMake(w * 0.84f, h * 0.84f)];
+        slash.lineWidth = lineWidth;
+        slash.lineCapStyle = kCGLineCapRound;
+        [_glyphColor setStroke];
+        [slash stroke];
+    }
+}
+
 - (void)drawRect:(CGRect)rect
 {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     if (w < 1.0f || h < 1.0f)
         return;
+
+    if (_bell) {
+        [self drawBell];
+        return;
+    }
 
     // Speaker body: a small box with a cone. Drawn on a 22 pt grid, scaled.
     UIBezierPath *body = [UIBezierPath bezierPath];
@@ -250,6 +328,7 @@ static float MRYClampVolume(float volume)
 @interface MRYVolumeHUDView (Private)
 - (void)layoutForVolume;
 - (void)applyCornerRadius:(CGFloat)radius;
+- (void)applyTheme;
 @end
 
 @implementation MRYVolumeHUDView
@@ -283,6 +362,15 @@ static float MRYClampVolume(float volume)
         _glyphView = [[MRYSpeakerGlyphView alloc] initWithFrame:CGRectZero];
         [_containerView addSubview:_glyphView];
 
+        _percentLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _percentLabel.backgroundColor = [UIColor clearColor];
+        _percentLabel.textAlignment = NSTextAlignmentCenter;
+        _percentLabel.font = [UIFont boldSystemFontOfSize:10.0f];
+        _percentLabel.adjustsFontSizeToFitWidth = YES;
+        _percentLabel.minimumFontSize = 7.0f;
+        _percentLabel.userInteractionEnabled = NO;
+        [_containerView addSubview:_percentLabel];
+
         self.layer.shadowColor = [UIColor blackColor].CGColor;
         self.layer.shadowOpacity = 0.18f;
         self.layer.shadowRadius = 6.0f;
@@ -291,7 +379,12 @@ static float MRYClampVolume(float volume)
 
         _volume = 0.0f;
         _collapsed = NO;
+        _muteMode = NO;
+        _silent = NO;
+        _theme = L13ThemeLight;
+        _showPercentage = YES;
         [self applyCornerRadius:kMRYExpandedRadius];
+        [self applyTheme];
         [self layoutForVolume];
     }
     return self;
@@ -302,6 +395,7 @@ static float MRYClampVolume(float volume)
     [_containerView release];
     [_fillView release];
     [_glyphView release];
+    [_percentLabel release];
     [super dealloc];
 }
 
@@ -332,6 +426,46 @@ static float MRYClampVolume(float volume)
                                                        cornerRadius:radius].CGPath;
 }
 
+- (void)applyTheme
+{
+    BOOL dark = (_theme == L13ThemeDark);
+
+    _containerView.backgroundColor = dark
+        ? [UIColor colorWithWhite:0.10f alpha:0.78f]
+        : [UIColor colorWithWhite:0.96f alpha:0.72f];
+    _containerView.layer.borderColor = (dark
+        ? [UIColor colorWithWhite:1.0f alpha:0.20f]
+        : [UIColor colorWithWhite:1.0f alpha:0.35f]).CGColor;
+    _fillView.backgroundColor = [UIColor colorWithWhite:1.0f alpha:(dark ? 0.92f : 0.93f)];
+    self.layer.shadowOpacity = dark ? 0.28f : 0.18f;
+
+    [self layoutForVolume];
+}
+
+- (void)setTheme:(int)theme
+{
+    theme = (theme == L13ThemeDark) ? L13ThemeDark : L13ThemeLight;
+    if (_theme == theme)
+        return;
+    _theme = theme;
+    [self applyTheme];
+}
+
+- (void)setShowPercentage:(BOOL)show
+{
+    if (_showPercentage == show)
+        return;
+    _showPercentage = show;
+    [self layoutForVolume];
+}
+
+- (void)setMuteMode:(BOOL)mute silent:(BOOL)silent
+{
+    _muteMode = mute;
+    _silent = silent;
+    [self layoutForVolume];
+}
+
 - (void)layoutForVolume
 {
     CGRect bounds = _containerView.bounds;
@@ -348,20 +482,48 @@ static float MRYClampVolume(float volume)
     if (fillHeight > h)
         fillHeight = h;
 
+    // The mute pill has no progress fill; the bell and the label carry the
+    // state instead.
+    if (_muteMode)
+        fillHeight = 0.0f;
+
+    _fillView.hidden = _muteMode;
     _fillView.frame = CGRectMake(0.0f, h - fillHeight, w, fillHeight);
 
+    BOOL dark = (_theme == L13ThemeDark);
+    BOOL showText = (_muteMode || _showPercentage);
+    CGFloat textHeight = 12.0f;
     CGFloat glyphSize = MIN(22.0f, MAX(10.0f, w - 8.0f));
+    CGFloat glyphBottom = showText ? (textHeight + 9.0f) : 7.0f;
+
     _glyphView.frame = CGRectMake(floorf((w - glyphSize) / 2.0f),
-                                  h - glyphSize - 7.0f,
+                                  h - glyphSize - glyphBottom,
                                   glyphSize,
                                   glyphSize);
     _glyphView.hidden = _collapsed;
     _glyphView.alpha = _collapsed ? 0.0f : 1.0f;
-    [_glyphView setMuted:(_volume <= 0.001f)];
+    [_glyphView setBell:_muteMode];
+    [_glyphView setMuted:(_muteMode ? _silent : (_volume <= 0.001f))];
 
-    // The container is light and the fill is white, so a dark glyph stays
-    // readable both on the empty pill and on top of the white fill.
-    [_glyphView setGlyphColor:[UIColor colorWithWhite:0.16f alpha:0.92f]];
+    _percentLabel.hidden = (_collapsed || !showText);
+    _percentLabel.frame = CGRectMake(0.0f, h - textHeight - 4.0f, w, textHeight);
+    if (_muteMode)
+        _percentLabel.text = _silent ? @"Silent" : @"Ring";
+    else
+        _percentLabel.text = [NSString stringWithFormat:@"%d%%",
+                              (int)roundf(_volume * 100.0f)];
+
+    // Ink follows the surface behind it: dark over the light/white fill,
+    // light over the dark material when the fill has not reached that point.
+    BOOL fillBehindGlyph = (!_muteMode &&
+        fillHeight >= (_glyphView.frame.origin.y + glyphSize * 0.55f));
+    BOOL fillBehindText = (!_muteMode && fillHeight >= _percentLabel.center.y);
+
+    UIColor *darkInk = [UIColor colorWithWhite:0.16f alpha:0.92f];
+    UIColor *lightInk = [UIColor colorWithWhite:1.0f alpha:0.95f];
+
+    [_glyphView setGlyphColor:(fillBehindGlyph ? darkInk : (dark ? lightInk : darkInk))];
+    _percentLabel.textColor = (fillBehindText ? darkInk : (dark ? lightInk : darkInk));
 }
 
 - (void)setVolume:(float)volume animated:(BOOL)animated
@@ -455,6 +617,7 @@ static float MRYClampVolume(float volume)
 
 @interface MRYVolumeHUDController (Private)
 - (void)showVolumeOnMainThread:(NSArray *)arguments;
+- (void)showMuteOnMainThread:(NSArray *)arguments;
 - (void)updateVolumeOnMainThread:(NSNumber *)volume;
 - (void)scheduleAutoHide;
 - (void)invalidateTimers;
@@ -468,6 +631,7 @@ static float MRYClampVolume(float volume)
 @implementation MRYVolumeHUDController
 
 @synthesize volumeHandler = _volumeHandler;
+@synthesize muteToggleHandler = _muteToggleHandler;
 
 + (MRYVolumeHUDController *)sharedInstance
 {
@@ -494,6 +658,7 @@ static float MRYClampVolume(float volume)
 {
     [self invalidateTimers];
     [_volumeHandler release];
+    [_muteToggleHandler release];
     [_hudView release];
     [_ownedWindow release];
     [super dealloc];
@@ -556,8 +721,18 @@ static float MRYClampVolume(float volume)
         [self installGestureRecognizers];
     }
 
+    L13Settings *settings = [L13Settings sharedInstance];
+    [settings reload];
+
+    _muteMode = NO;
+    _silent = NO;
+    _onRight = (settings.position == L13PositionRight);
     _volume = MRYClampVolume(volume);
     _mode = mode;
+
+    [_hudView setTheme:settings.theme];
+    [_hudView setShowPercentage:settings.showPercentage];
+    [_hudView setMuteMode:NO silent:NO];
 
     UIWindow *target = [self windowForWindow:window];
     if (_hudWindow != target) {
@@ -571,8 +746,9 @@ static float MRYClampVolume(float volume)
 
     [_hudView setVolume:_volume animated:NO];
 
-    CGRect startFrame = MRYFrameForWindow(MRYStartFrame(), target, NO);
-    CGRect expandedFrame = MRYFrameForWindow(MRYExpandedFrame(), target, YES);
+    CGRect startFrame = MRYFrameForWindow(MRYStartFrameForSide(_onRight, kMRYExpandedWidth),
+                                          target, NO);
+    CGRect expandedFrame = MRYFrameForWindow(MRYExpandedFrameForSide(_onRight), target, YES);
 
     if (!_visible) {
         _visible = YES;
@@ -601,6 +777,105 @@ static float MRYClampVolume(float volume)
     [self scheduleAutoHide];
 }
 
+- (void)showMute:(BOOL)silent inWindow:(UIWindow *)window
+{
+    if (![NSThread isMainThread]) {
+        [self performSelectorOnMainThread:@selector(showMuteOnMainThread:)
+                              withObject:[NSArray arrayWithObjects:
+                                          [NSNumber numberWithBool:silent],
+                                          [NSValue valueWithPointer:window], nil]
+                           waitUntilDone:NO];
+        return;
+    }
+
+    L13Settings *settings = [L13Settings sharedInstance];
+    [settings reload];
+    if (!settings.showSilentPill)
+        return;
+
+    if (_hudView == nil) {
+        _hudView = [[MRYVolumeHUDView alloc] initWithFrame:CGRectZero];
+        [self installGestureRecognizers];
+    }
+
+    _muteMode = YES;
+    _silent = silent;
+    _onRight = (settings.position == L13PositionRight);
+
+    [_hudView setTheme:settings.theme];
+    [_hudView setShowPercentage:settings.showPercentage];
+    [_hudView setMuteMode:YES silent:_silent];
+
+    UIWindow *target = [self windowForWindow:window];
+    if (_hudWindow != target) {
+        [_hudView removeFromSuperview];
+        _hudWindow = target;
+    }
+    if (_hudView.superview != target)
+        [target addSubview:_hudView];
+    target.hidden = NO;
+    [target bringSubviewToFront:_hudView];
+
+    CGRect startFrame = MRYFrameForWindow(MRYStartFrameForSide(_onRight, kMRYExpandedWidth),
+                                          target, NO);
+    CGRect expandedFrame = MRYFrameForWindow(MRYExpandedFrameForSide(_onRight), target, YES);
+
+    if (!_visible) {
+        _visible = YES;
+        _expanded = YES;
+        _hudView.hidden = NO;
+        _hudView.frame = startFrame;
+        [_hudView setCollapsed:NO animated:NO];
+        [UIView animateWithDuration:kMRYShowDuration
+                              delay:0.0
+                            options:(UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionCurveEaseOut |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+                             _hudView.frame = expandedFrame;
+                         }
+                         completion:nil];
+    } else if (!_expanded && !_dragging) {
+        [self expandAnimated:YES];
+    }
+
+    [self scheduleAutoHide];
+}
+
+- (void)showMuteOnMainThread:(NSArray *)arguments
+{
+    BOOL silent = [[arguments objectAtIndex:0] boolValue];
+    UIWindow *window = (UIWindow *)[[arguments objectAtIndex:1] pointerValue];
+    [self showMute:silent inWindow:window];
+}
+
+- (void)applySettingsIfVisible
+{
+    if (![NSThread isMainThread]) {
+        [self performSelectorOnMainThread:@selector(applySettingsIfVisible)
+                               withObject:nil
+                            waitUntilDone:NO];
+        return;
+    }
+    if (![self isVisible])
+        return;
+
+    L13Settings *settings = [L13Settings sharedInstance];
+    [settings reload];
+
+    BOOL onRight = (settings.position == L13PositionRight);
+    if (onRight != _onRight) {
+        _onRight = onRight;
+        CGRect frame = _expanded ? MRYExpandedFrameForSide(_onRight)
+                                 : MRYCollapsedFrameForSide(_onRight);
+        _hudView.frame = MRYFrameForWindow(frame, _hudView.window, YES);
+    }
+
+    [_hudView setTheme:settings.theme];
+    [_hudView setShowPercentage:settings.showPercentage];
+    [_hudView setMuteMode:_muteMode silent:_silent];
+}
+
 - (void)showVolumeOnMainThread:(NSArray *)arguments
 {
     float volume = [[arguments objectAtIndex:0] floatValue];
@@ -617,7 +892,7 @@ static float MRYClampVolume(float volume)
                            waitUntilDone:NO];
         return;
     }
-    if (![self isVisible])
+    if (![self isVisible] || _muteMode)
         return;
     _volume = MRYClampVolume(volume);
     [_hudView setVolume:_volume animated:YES];
@@ -697,7 +972,8 @@ static float MRYClampVolume(float volume)
     _dragging = NO;
     [self invalidateTimers];
 
-    CGRect hiddenFrame = MRYFrameForWindow(MRYStartFrameForWidth(_hudView.bounds.size.width),
+    CGRect hiddenFrame = MRYFrameForWindow(MRYStartFrameForSide(_onRight,
+                                                               _hudView.bounds.size.width),
                                            _hudView.window, NO);
 
     if (animated) {
@@ -734,7 +1010,7 @@ static float MRYClampVolume(float volume)
         _collapseTimer = nil;
     }
 
-    CGRect frame = MRYFrameForWindow(MRYExpandedFrame(), _hudView.window, YES);
+    CGRect frame = MRYFrameForWindow(MRYExpandedFrameForSide(_onRight), _hudView.window, YES);
 
     if (animated) {
         [UIView animateWithDuration:kMRYShowDuration
@@ -764,7 +1040,7 @@ static float MRYClampVolume(float volume)
         _collapseTimer = nil;
     }
 
-    CGRect frame = MRYFrameForWindow(MRYCollapsedFrame(), _hudView.window, YES);
+    CGRect frame = MRYFrameForWindow(MRYCollapsedFrameForSide(_onRight), _hudView.window, YES);
 
     if (animated) {
         [UIView animateWithDuration:kMRYCollapseDuration
@@ -785,6 +1061,9 @@ static float MRYClampVolume(float volume)
 
 - (void)sendVolumeFromUI:(float)volume
 {
+    if (_muteMode)
+        return;
+
     volume = MRYClampVolume(volume);
     _volume = volume;
     [_hudView setVolume:volume animated:NO];
@@ -798,6 +1077,9 @@ static float MRYClampVolume(float volume)
 
 - (void)handlePan:(UIPanGestureRecognizer *)recognizer
 {
+    if (_muteMode)
+        return;
+
     if (recognizer.state == UIGestureRecognizerStateBegan) {
         _dragging = YES;
         [self invalidateTimers];
@@ -820,6 +1102,16 @@ static float MRYClampVolume(float volume)
 
 - (void)handleTap:(UITapGestureRecognizer *)recognizer
 {
+    if (_muteMode) {
+        _silent = !_silent;
+        [self expandAnimated:YES];
+        [_hudView setMuteMode:YES silent:_silent];
+        if (self.muteToggleHandler != nil)
+            self.muteToggleHandler();
+        [self scheduleAutoHide];
+        return;
+    }
+
     CGFloat height = _hudView.bounds.size.height;
     if (height < 1.0f)
         return;
